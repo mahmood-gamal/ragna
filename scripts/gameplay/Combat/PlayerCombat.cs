@@ -1,5 +1,6 @@
 using Godot;
 using Ragna.Core.Combat;
+using Ragna.Core.Save;
 using Ragna.Core.Stats;
 using Ragna.Gameplay.Characters;
 using Ragna.Gameplay.Movement;
@@ -103,6 +104,9 @@ public partial class PlayerCombat : Node
     /// <summary>The player's HP. Max HP follows <see cref="Stats"/>.</summary>
     public Health Health { get; private set; } = new(1);
 
+    /// <summary>The player's SP. Max SP follows <see cref="Stats"/>. Skills will spend it.</summary>
+    public SpPool Sp { get; private set; } = new(0);
+
     public bool IsDead => Health.IsDead;
 
     /// <summary>The player's body, for its position.</summary>
@@ -118,7 +122,12 @@ public partial class PlayerCombat : Node
         var table = LoadStatTable();
         Stats = new CharacterStats(table, 1, 0, new BaseStats(Str, Agi, Vit, Int, Dex, Luk), statPoints: 0);
         Health = new Health(Stats.Derived.MaxHp);
-        Stats.Changed += () => Health.SetMax(Stats.Derived.MaxHp);
+        Sp = new SpPool(Stats.Derived.MaxSp);
+        Stats.Changed += () =>
+        {
+            Health.SetMax(Stats.Derived.MaxHp);
+            Sp.SetMax(Stats.Derived.MaxSp);
+        };
         AddToGroup(Group);
     }
 
@@ -180,6 +189,7 @@ public partial class PlayerCombat : Node
             if (_reviveIn <= 0)
             {
                 Health.Revive();
+                Sp.Refill();
                 Revived?.Invoke();
             }
 
@@ -225,6 +235,29 @@ public partial class PlayerCombat : Node
         }
     }
 
+    /// <summary>The player's level, stats, HP, SP and position, for a save file.</summary>
+    public PlayerSave CaptureSave() => SaveMapper.CapturePlayer(Stats, Health, Sp, ToCore(_body.GlobalPosition));
+
+    /// <summary>
+    /// Restores the player from <paramref name="save"/>: stops attacking and walking, sets stats,
+    /// HP and SP in place (so the HUD keeps following them) and moves the player to the saved
+    /// position. A player who was dead is brought back.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The saved stats are out of range; nothing changes.</exception>
+    public void RestoreSave(PlayerSave save)
+    {
+        ArgumentNullException.ThrowIfNull(save);
+        var wasDead = IsDead;
+        SaveMapper.RestorePlayer(save, Stats, Health, Sp);
+        StopAttacking();
+        _body.Teleport(new Vector3(save.Position.X, save.Position.Y, save.Position.Z));
+        _reviveIn = 0;
+        if (wasDead)
+        {
+            Revived?.Invoke();
+        }
+    }
+
     /// <summary>Starts attacking <paramref name="monster"/>: walk into range, then attack until it dies.</summary>
     public void Attack(Monster monster)
     {
@@ -265,9 +298,10 @@ public partial class PlayerCombat : Node
 
         if (target.IsDead)
         {
+            // Killed first, so the log reads "defeated, +EXP" before any "level up".
             var exp = target.ExpReward;
-            Stats.AddExp(exp);
             Killed?.Invoke(target, exp);
+            Stats.AddExp(exp);
             GD.Print($"{target.DisplayName} defeated. +{exp} EXP (level {Stats.Level}, {Stats.Exp}/{Stats.ExpToNextLevel}).");
         }
     }
